@@ -25,6 +25,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
    - `Publisher`
    - `Category`
    - `Category (All)`
+   - `Status` (Active, Idle, Disabled)
 5. Use the same `...` menu to toggle built-in extensions on or off.
 6. Use `Show Search` in the `...` menu if you want to hide or bring back the search bar.
 7. Click any extension card to open its details in VS Code.
@@ -34,7 +35,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
 
 - View summary cards for total installed and built-in extensions.
 - See each extension's icon, name, publisher, version, description, status badges, and corner labels for packs and preview or release builds.
-- Group by extension pack, publisher, or category.
+- Group by extension pack, publisher, category, or status (Active, Idle, Disabled).
 - Keep summary cards and group counts aligned with the current search results.
 - Copy `code --install-extension <id>` from an extension card.
 - Open the Marketplace page for an extension.

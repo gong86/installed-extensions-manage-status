@@ -93,7 +93,23 @@ type SummaryCounts = {
   builtinDisabled: number;
 };
 
-type GroupMode = 'pack' | 'publisher' | 'category' | 'category-all';
+type GroupMode = 'pack' | 'publisher' | 'category' | 'category-all' | 'status';
+
+type ExtensionStatus = 'active' | 'idle' | 'disabled';
+
+const STATUS_GROUPS: ReadonlyArray<{ status: ExtensionStatus; label: string; description: string }> = [
+  { status: 'active', label: 'Active', description: 'Running in this window' },
+  { status: 'idle', label: 'Idle', description: 'Enabled but not activated yet' },
+  { status: 'disabled', label: 'Disabled', description: 'Installed but not enabled in this window' },
+];
+
+function getExtensionStatus(item: ExtensionItem): ExtensionStatus {
+  if (item.isDisabled) {
+    return 'disabled';
+  }
+
+  return item.isActive ? 'active' : 'idle';
+}
 
 type WebviewRenderPayload = {
   counts: SummaryCounts;
@@ -185,6 +201,18 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('installedExtensionsManageStatus.groupByStatus', () => {
+      provider.setGroupMode('status');
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('installedExtensionsManageStatus.groupByStatusChecked', () => {
+      provider.setGroupMode('status');
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('installedExtensionsManageStatus.toggleBuiltin', () => {
       provider.toggleBuiltin();
     })
@@ -235,6 +263,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
     publisher: 'installedExtensionsManageStatus.groupModePublisher',
     category: 'installedExtensionsManageStatus.groupModeCategory',
     categoryAll: 'installedExtensionsManageStatus.groupModeCategoryAll',
+    status: 'installedExtensionsManageStatus.groupModeStatus',
   } as const;
 
   private static readonly showBuiltinContextKey = 'installedExtensionsManageStatus.showBuiltin';
@@ -457,6 +486,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
             || message.value === 'publisher'
             || message.value === 'category'
             || message.value === 'category-all'
+            || message.value === 'status'
           ) {
             this.groupMode = message.value;
             this.expandedGroupIds.clear();
@@ -507,6 +537,11 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
         'setContext',
         InstalledExtensionsWebviewProvider.groupModeContextKeys.categoryAll,
         this.groupMode === 'category-all'
+      ),
+      vscode.commands.executeCommand(
+        'setContext',
+        InstalledExtensionsWebviewProvider.groupModeContextKeys.status,
+        this.groupMode === 'status'
       ),
       vscode.commands.executeCommand(
         'setContext',
@@ -942,7 +977,41 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
       return this.getCategoryGroups(items, true);
     }
 
+    if (this.groupMode === 'status') {
+      return this.getStatusGroups(items);
+    }
+
     return this.getPackGroups(items);
+  }
+
+  private getStatusGroups(items: ExtensionItem[]): PackGroup[] {
+    return STATUS_GROUPS.flatMap(({ status, label, description }) => {
+      const statusItems = items
+        .filter((item) => getExtensionStatus(item) === status)
+        .sort((a, b) => this.compareByDisplayName(a, b));
+      if (statusItems.length === 0) {
+        return [];
+      }
+
+      const installedCount = statusItems.filter((item) => !item.isBuiltin).length;
+      const builtinCount = statusItems.length - installedCount;
+      const descriptionParts = [description];
+      if (installedCount > 0) {
+        descriptionParts.push(`${installedCount} installed`);
+      }
+
+      if (builtinCount > 0) {
+        descriptionParts.push(`${builtinCount} built-in`);
+      }
+
+      return [{
+        id: `status:${status}`,
+        label,
+        description: descriptionParts.join(' · '),
+        items: statusItems,
+        isPack: false,
+      }];
+    });
   }
 
   private compareByDisplayName(a: ExtensionItem, b: ExtensionItem): number {
@@ -1072,6 +1141,22 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
             <path d="M11.7 13V6.3"></path>
             <path d="M2.5 6.2h11"></path>
             <path d="M8 2.5 2.8 5.2h10.4L8 2.5Z"></path>
+          </svg>
+        </span>
+      `;
+    }
+
+    if (group.id.startsWith('status:')) {
+      const status = group.id.slice('status:'.length);
+      const statusIconPaths: Record<string, string> = {
+        active: '<path d="M1.8 8.2h2.6l1.7-3.8 2.5 7.2 1.8-4.6h3.8"></path>',
+        idle: '<circle cx="8" cy="8" r="5.6"></circle><path d="M6.6 6v4"></path><path d="M9.4 6v4"></path>',
+        disabled: '<circle cx="8" cy="8" r="5.6"></circle><path d="m4 4 8 8"></path>',
+      };
+      return `
+        <span class="group-icon group-icon-symbolic status-${escapeHtml(status)}" aria-hidden="true">
+          <svg class="group-icon-svg" viewBox="0 0 16 16" fill="none">
+            ${statusIconPaths[status] ?? ''}
           </svg>
         </span>
       `;
@@ -1314,6 +1399,11 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
         };
       }
 
+      const statusGroup = STATUS_GROUPS.find(({ status }) => group.id === `status:${status}`);
+      if (statusGroup) {
+        return { mode: 'counts', prefix: statusGroup.description };
+      }
+
       return { mode: 'static', prefix: '' };
     };
 
@@ -1529,7 +1619,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
                     data-group-desc-prefix="${escapeHtml(groupDescriptionState.prefix)}"
                     data-group-desc-static="${escapeHtml(group.description || '')}"
                   >${escapeHtml(group.description || '')}</div>
-                  <div class="group-meta" data-group-meta data-group-meta-static="${escapeHtml(groupStateSummary)}">${escapeHtml(groupStateSummary)}</div>
+                  ${group.id.startsWith('status:') ? '' : `<div class="group-meta" data-group-meta data-group-meta-static="${escapeHtml(groupStateSummary)}">${escapeHtml(groupStateSummary)}</div>`}
                 </div>
               </div>
             </summary>
@@ -1779,6 +1869,21 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
       justify-content: center;
       color: var(--vscode-textLink-foreground);
       background: color-mix(in srgb, var(--vscode-textLink-foreground) 12%, var(--vscode-editor-background));
+    }
+
+    .group-icon-symbolic.status-active {
+      color: var(--vscode-testing-iconPassed);
+      background: color-mix(in srgb, var(--vscode-testing-iconPassed) 14%, var(--vscode-editor-background));
+    }
+
+    .group-icon-symbolic.status-idle {
+      color: var(--vscode-descriptionForeground);
+      background: color-mix(in srgb, var(--vscode-descriptionForeground) 14%, var(--vscode-editor-background));
+    }
+
+    .group-icon-symbolic.status-disabled {
+      color: var(--vscode-errorForeground, #c72e0f);
+      background: color-mix(in srgb, var(--vscode-errorForeground, #c72e0f) 14%, var(--vscode-editor-background));
     }
 
     .group-icon-svg {

@@ -99,6 +99,14 @@
         "title": "Group by Category (All)  ✓"
       },
       {
+        "command": "installedExtensionsManageStatus.groupByStatus",
+        "title": "Group by Status"
+      },
+      {
+        "command": "installedExtensionsManageStatus.groupByStatusChecked",
+        "title": "Group by Status  ✓"
+      },
+      {
         "command": "installedExtensionsManageStatus.toggleBuiltin",
         "title": "Toggle Built-in"
       },
@@ -176,6 +184,16 @@
           "group": "1_group@4"
         },
         {
+          "command": "installedExtensionsManageStatus.groupByStatus",
+          "when": "view == installedExtensionsManageStatusView && !installedExtensionsManageStatus.groupModeStatus",
+          "group": "1_group@5"
+        },
+        {
+          "command": "installedExtensionsManageStatus.groupByStatusChecked",
+          "when": "view == installedExtensionsManageStatusView && installedExtensionsManageStatus.groupModeStatus",
+          "group": "1_group@5"
+        },
+        {
           "command": "installedExtensionsManageStatus.toggleSearchUnchecked",
           "when": "view == installedExtensionsManageStatusView && !installedExtensionsManageStatus.showSearch",
           "group": "2_filter@1"
@@ -211,6 +229,10 @@
         },
         {
           "command": "installedExtensionsManageStatus.groupByCategoryAllChecked",
+          "when": "false"
+        },
+        {
+          "command": "installedExtensionsManageStatus.groupByStatusChecked",
           "when": "false"
         },
         {
