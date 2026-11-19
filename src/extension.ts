@@ -131,6 +131,12 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('installedExtensionsManageStatus.showRunningExtensions', () => {
+      return vscode.commands.executeCommand('workbench.action.showRuntimeExtensions');
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('installedExtensionsManageStatus.groupByPack', () => {
       provider.setGroupMode('pack');
     })

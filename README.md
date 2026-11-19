@@ -28,6 +28,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
 5. Use the same `...` menu to toggle built-in extensions on or off.
 6. Use `Show Search` in the `...` menu if you want to hide or bring back the search bar.
 7. Click any extension card to open its details in VS Code.
+8. Click the pulse icon in the view title bar to open VS Code's `Developer: Show Running Extensions` editor.
 
 ## What You Can Do
 
@@ -37,6 +38,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
 - Keep summary cards and group counts aligned with the current search results.
 - Copy `code --install-extension <id>` from an extension card.
 - Open the Marketplace page for an extension.
+- Open VS Code's Running Extensions editor from the view title bar to check activation times and profile running extensions.
 - Keep your current view state while the sidebar view stays open.
 - Let the view refresh automatically when extensions are installed, removed, enabled, or disabled, and keep active or idle status up to date while the view is visible without interrupting search input.
 
