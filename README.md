@@ -26,6 +26,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
    - `Category`
    - `Category (All)`
    - `Status` (Active, Idle, Disabled)
+   - `RAM` (memory used by each extension's helper processes)
 5. Use the same `...` menu to toggle built-in extensions on or off.
 6. Use `Show Search` in the `...` menu if you want to hide or bring back the search bar.
 7. Click any extension card to open its details in VS Code.
@@ -35,7 +36,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
 
 - View summary cards for total installed and built-in extensions.
 - See each extension's icon, name, publisher, version, description, status badges, and corner labels for packs and preview or release builds.
-- Group by extension pack, publisher, category, or status (Active, Idle, Disabled).
+- Group by extension pack, publisher, category, status (Active, Idle, Disabled), or RAM (500 MB+, 100–500 MB, Under 100 MB, Extension Host Only, Not Running).
 - Keep summary cards and group counts aligned with the current search results.
 - Copy `code --install-extension <id>` from an extension card.
 - Open the Marketplace page for an extension.
@@ -46,6 +47,7 @@ This extension helps you browse what is installed, see what is active, idle, or 
 ## Notes
 
 - Built-in extensions are optional in the main list and can be toggled from the view title `...` menu.
+- RAM grouping measures the resident memory of the processes an extension starts, such as language servers, by matching each process to the extension folder it runs from. Extensions that only run inside the shared extension host can't be measured on their own, so they're listed under `Extension Host Only` with the host's total. Use `Refresh` to take a new reading.
 - This sidebar view is for browsing and quick actions. It does not install, uninstall, enable, or disable extensions directly.
 
 ## Contributing

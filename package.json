@@ -107,6 +107,14 @@
         "title": "Group by Status  ✓"
       },
       {
+        "command": "installedExtensionsManageStatus.groupByRam",
+        "title": "Group by RAM"
+      },
+      {
+        "command": "installedExtensionsManageStatus.groupByRamChecked",
+        "title": "Group by RAM  ✓"
+      },
+      {
         "command": "installedExtensionsManageStatus.toggleBuiltin",
         "title": "Toggle Built-in"
       },
@@ -194,6 +202,16 @@
           "group": "1_group@5"
         },
         {
+          "command": "installedExtensionsManageStatus.groupByRam",
+          "when": "view == installedExtensionsManageStatusView && !installedExtensionsManageStatus.groupModeRam",
+          "group": "1_group@6"
+        },
+        {
+          "command": "installedExtensionsManageStatus.groupByRamChecked",
+          "when": "view == installedExtensionsManageStatusView && installedExtensionsManageStatus.groupModeRam",
+          "group": "1_group@6"
+        },
+        {
           "command": "installedExtensionsManageStatus.toggleSearchUnchecked",
           "when": "view == installedExtensionsManageStatusView && !installedExtensionsManageStatus.showSearch",
           "group": "2_filter@1"
@@ -233,6 +251,10 @@
         },
         {
           "command": "installedExtensionsManageStatus.groupByStatusChecked",
+          "when": "false"
+        },
+        {
+          "command": "installedExtensionsManageStatus.groupByRamChecked",
           "when": "false"
         },
         {

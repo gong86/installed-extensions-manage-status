@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -20,6 +21,8 @@ type ExtensionItem = {
   isPreReleaseVersion: boolean;
   isActive: boolean;
   isDisabled: boolean;
+  memoryBytes?: number;
+  processCount?: number;
 };
 
 type ExtensionManifest = {
@@ -76,6 +79,7 @@ type PackGroup = {
   items: ExtensionItem[];
   isPack: boolean;
   iconUri?: vscode.Uri;
+  countsPrefix?: string;
 };
 
 type SummaryCounts = {
@@ -93,7 +97,7 @@ type SummaryCounts = {
   builtinDisabled: number;
 };
 
-type GroupMode = 'pack' | 'publisher' | 'category' | 'category-all' | 'status';
+type GroupMode = 'pack' | 'publisher' | 'category' | 'category-all' | 'status' | 'ram';
 
 type ExtensionStatus = 'active' | 'idle' | 'disabled';
 
@@ -109,6 +113,217 @@ function getExtensionStatus(item: ExtensionItem): ExtensionStatus {
   }
 
   return item.isActive ? 'active' : 'idle';
+}
+
+const MB = 1024 * 1024;
+
+type RamTier = 'heavy' | 'medium' | 'light' | 'shared' | 'stopped';
+
+const RAM_GROUPS: ReadonlyArray<{ tier: RamTier; label: string; description: string }> = [
+  { tier: 'heavy', label: '500 MB+', description: 'Helper processes using 500 MB or more' },
+  { tier: 'medium', label: '100–500 MB', description: 'Helper processes using 100–500 MB' },
+  { tier: 'light', label: 'Under 100 MB', description: 'Helper processes using under 100 MB' },
+  { tier: 'shared', label: 'Extension Host Only', description: 'Active without helper processes' },
+  { tier: 'stopped', label: 'Not Running', description: 'Idle or disabled' },
+];
+
+function getRamTier(item: ExtensionItem): RamTier {
+  const bytes = item.memoryBytes ?? 0;
+  if (bytes >= 500 * MB) {
+    return 'heavy';
+  }
+
+  if (bytes >= 100 * MB) {
+    return 'medium';
+  }
+
+  if (bytes > 0) {
+    return 'light';
+  }
+
+  return item.isActive ? 'shared' : 'stopped';
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * MB) {
+    return `${(bytes / (1024 * MB)).toFixed(1)} GB`;
+  }
+
+  if (bytes >= 10 * MB) {
+    return `${Math.round(bytes / MB)} MB`;
+  }
+
+  return `${(bytes / MB).toFixed(1)} MB`;
+}
+
+type ProcessInfo = {
+  pid: number;
+  ppid: number;
+  rssBytes: number;
+  command: string;
+};
+
+type ExtensionMemoryUsage = {
+  bytes: number;
+  processCount: number;
+};
+
+function runCommand(file: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { maxBuffer: 32 * MB, timeout: 10000, windowsHide: true }, (error, stdout) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve(stdout);
+      }
+    });
+  });
+}
+
+async function readLinuxProcess(pid: number): Promise<ProcessInfo | undefined> {
+  try {
+    const status = await fs.promises.readFile(`/proc/${pid}/status`, 'utf8');
+    const ppid = /^PPid:\s+(\d+)/m.exec(status);
+    const rss = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);
+    return {
+      pid,
+      ppid: ppid ? Number(ppid[1]) : 0,
+      rssBytes: rss ? Number(rss[1]) * 1024 : 0,
+      command: '',
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function listProcesses(): Promise<ProcessInfo[]> {
+  if (process.platform === 'linux') {
+    // Reading /proc avoids depending on `ps`, which slim containers often lack.
+    const pids = (await fs.promises.readdir('/proc'))
+      .filter((entry) => /^\d+$/.test(entry))
+      .map(Number);
+    const processes = await Promise.all(pids.map((pid) => readLinuxProcess(pid)));
+    return processes.filter((info): info is ProcessInfo => !!info);
+  }
+
+  if (process.platform === 'win32') {
+    const stdout = await runCommand('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress',
+    ]);
+    const parsed: unknown = JSON.parse(stdout);
+    const rows = (Array.isArray(parsed) ? parsed : [parsed]) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      pid: Number(row.ProcessId),
+      ppid: Number(row.ParentProcessId),
+      rssBytes: Number(row.WorkingSetSize) || 0,
+      command: typeof row.CommandLine === 'string' ? row.CommandLine : '',
+    }));
+  }
+
+  const stdout = await runCommand('ps', ['-A', '-ww', '-o', 'pid=,ppid=,rss=,args=']);
+  return stdout.split('\n').flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    return match
+      ? [{ pid: Number(match[1]), ppid: Number(match[2]), rssBytes: Number(match[3]) * 1024, command: match[4] }]
+      : [];
+  });
+}
+
+async function listHostDescendants(hostPid: number): Promise<ProcessInfo[]> {
+  const processes = await listProcesses();
+  const childrenByPid = new Map<number, ProcessInfo[]>();
+  for (const info of processes) {
+    const siblings = childrenByPid.get(info.ppid) ?? [];
+    siblings.push(info);
+    childrenByPid.set(info.ppid, siblings);
+  }
+
+  // Parents come before children so owners can be inherited in a single pass.
+  const descendants: ProcessInfo[] = [];
+  const queue = [...(childrenByPid.get(hostPid) ?? [])];
+  while (queue.length > 0) {
+    const info = queue.shift()!;
+    descendants.push(info);
+    queue.push(...(childrenByPid.get(info.pid) ?? []));
+  }
+
+  if (process.platform === 'linux') {
+    await Promise.all(descendants.map(async (info) => {
+      try {
+        const cmdline = await fs.promises.readFile(`/proc/${info.pid}/cmdline`, 'utf8');
+        info.command = cmdline.replace(/\0+$/, '').replace(/\0/g, ' ');
+      } catch {
+        info.command = '';
+      }
+    }));
+  }
+
+  return descendants;
+}
+
+async function getExtensionMemoryUsage(
+  items: ExtensionItem[],
+  hostPid: number
+): Promise<Map<string, ExtensionMemoryUsage>> {
+  const isWindows = process.platform === 'win32';
+  const normalize = (value: string): string => (isWindows ? value.replace(/\//g, '\\').toLowerCase() : value);
+  const markers = items.flatMap((item) => {
+    if (!item.extensionPath) {
+      return [];
+    }
+
+    const root = normalize(item.extensionPath.replace(/[\\/]+$/, ''));
+    return root ? [{ id: item.id.toLowerCase(), needle: root, requiresBoundary: true }] : [];
+  });
+
+  // The built-in TypeScript extension launches tsserver from outside its own folder.
+  const typescriptExtension = items.find((item) => item.id.toLowerCase() === 'vscode.typescript-language-features');
+  if (typescriptExtension) {
+    markers.push({ id: typescriptExtension.id.toLowerCase(), needle: normalize('tsserver.js'), requiresBoundary: false });
+  }
+
+  // The earliest match wins: the launched executable or script comes before arguments
+  // that can mention other extensions, such as tsserver's --pluginProbeLocations.
+  const findOwner = (command: string): string | undefined => {
+    const haystack = normalize(command);
+    let bestId: string | undefined;
+    let bestIndex = Number.POSITIVE_INFINITY;
+    for (const { id, needle, requiresBoundary } of markers) {
+      let index = haystack.indexOf(needle);
+      while (index !== -1 && index < bestIndex) {
+        const next = haystack.charAt(index + needle.length);
+        if (!requiresBoundary || next === '' || /[\\/"'\s,;:]/.test(next)) {
+          bestId = id;
+          bestIndex = index;
+          break;
+        }
+
+        index = haystack.indexOf(needle, index + 1);
+      }
+    }
+
+    return bestId;
+  };
+
+  const ownerByPid = new Map<number, string>();
+  const usage = new Map<string, ExtensionMemoryUsage>();
+  for (const info of await listHostDescendants(hostPid)) {
+    const owner = findOwner(info.command) ?? ownerByPid.get(info.ppid);
+    if (!owner) {
+      continue;
+    }
+
+    ownerByPid.set(info.pid, owner);
+    const entry = usage.get(owner) ?? { bytes: 0, processCount: 0 };
+    entry.bytes += info.rssBytes;
+    entry.processCount += 1;
+    usage.set(owner, entry);
+  }
+
+  return usage;
 }
 
 type WebviewRenderPayload = {
@@ -213,6 +428,18 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('installedExtensionsManageStatus.groupByRam', () => {
+      provider.setGroupMode('ram');
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('installedExtensionsManageStatus.groupByRamChecked', () => {
+      provider.setGroupMode('ram');
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('installedExtensionsManageStatus.toggleBuiltin', () => {
       provider.toggleBuiltin();
     })
@@ -264,6 +491,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
     category: 'installedExtensionsManageStatus.groupModeCategory',
     categoryAll: 'installedExtensionsManageStatus.groupModeCategoryAll',
     status: 'installedExtensionsManageStatus.groupModeStatus',
+    ram: 'installedExtensionsManageStatus.groupModeRam',
   } as const;
 
   private static readonly showBuiltinContextKey = 'installedExtensionsManageStatus.showBuiltin';
@@ -282,6 +510,8 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
   private refreshHandle?: NodeJS.Timeout;
   private activityPollHandle?: NodeJS.Timeout;
   private lastRuntimeActivitySignature = '';
+  private renderSequence = 0;
+  private hostMemoryBytes = 0;
   private nlsBundleCache = new Map<string, Record<string, string> | undefined>();
 
   constructor(private readonly context: vscode.ExtensionContext) {}
@@ -487,6 +717,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
             || message.value === 'category'
             || message.value === 'category-all'
             || message.value === 'status'
+            || message.value === 'ram'
           ) {
             this.groupMode = message.value;
             this.expandedGroupIds.clear();
@@ -545,6 +776,11 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
       ),
       vscode.commands.executeCommand(
         'setContext',
+        InstalledExtensionsWebviewProvider.groupModeContextKeys.ram,
+        this.groupMode === 'ram'
+      ),
+      vscode.commands.executeCommand(
+        'setContext',
         InstalledExtensionsWebviewProvider.showBuiltinContextKey,
         this.showBuiltin
       ),
@@ -576,7 +812,15 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
 
   private async render(webviewView: vscode.WebviewView): Promise<void> {
     const webview = webviewView.webview;
+    const sequence = ++this.renderSequence;
     const inventory = this.getInventory(webview);
+    if (this.groupMode === 'ram') {
+      await this.applyMemoryUsage(inventory.items);
+      if (sequence !== this.renderSequence) {
+        return;
+      }
+    }
+
     this.lastRuntimeActivitySignature = this.getRuntimeActivitySignature();
     webview.options = {
       enableScripts: true,
@@ -981,7 +1225,64 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
       return this.getStatusGroups(items);
     }
 
+    if (this.groupMode === 'ram') {
+      return this.getRamGroups(items);
+    }
+
     return this.getPackGroups(items);
+  }
+
+  private async applyMemoryUsage(items: ExtensionItem[]): Promise<void> {
+    this.hostMemoryBytes = process.memoryUsage().rss;
+    let usage: Map<string, ExtensionMemoryUsage>;
+    try {
+      usage = await getExtensionMemoryUsage(items, process.pid);
+    } catch (error) {
+      console.warn('[installed-extensions-manage-status] Unable to read process memory', error);
+      return;
+    }
+
+    for (const item of items) {
+      const entry = usage.get(item.id.toLowerCase());
+      if (entry) {
+        item.memoryBytes = entry.bytes;
+        item.processCount = entry.processCount;
+      }
+    }
+  }
+
+  private getRamGroups(items: ExtensionItem[]): PackGroup[] {
+    return RAM_GROUPS.flatMap(({ tier, label, description }) => {
+      const tierItems = items
+        .filter((item) => getRamTier(item) === tier)
+        .sort((a, b) => ((b.memoryBytes ?? 0) - (a.memoryBytes ?? 0)) || this.compareByDisplayName(a, b));
+      if (tierItems.length === 0) {
+        return [];
+      }
+
+      const countsPrefix = tier === 'shared' && this.hostMemoryBytes > 0
+        ? `Share the ${formatBytes(this.hostMemoryBytes)} extension host`
+        : description;
+      const installedCount = tierItems.filter((item) => !item.isBuiltin).length;
+      const builtinCount = tierItems.length - installedCount;
+      const descriptionParts = [countsPrefix];
+      if (installedCount > 0) {
+        descriptionParts.push(`${installedCount} installed`);
+      }
+
+      if (builtinCount > 0) {
+        descriptionParts.push(`${builtinCount} built-in`);
+      }
+
+      return [{
+        id: `ram:${tier}`,
+        label,
+        description: descriptionParts.join(' · '),
+        items: tierItems,
+        isPack: false,
+        countsPrefix,
+      }];
+    });
   }
 
   private getStatusGroups(items: ExtensionItem[]): PackGroup[] {
@@ -1157,6 +1458,26 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
         <span class="group-icon group-icon-symbolic status-${escapeHtml(status)}" aria-hidden="true">
           <svg class="group-icon-svg" viewBox="0 0 16 16" fill="none">
             ${statusIconPaths[status] ?? ''}
+          </svg>
+        </span>
+      `;
+    }
+
+    if (group.id.startsWith('ram:')) {
+      const tier = group.id.slice('ram:'.length);
+      const chip = '<rect x="4" y="4" width="8" height="8" rx="1.2"></rect>'
+        + '<path d="M6.5 1.8V4M9.5 1.8V4M6.5 12v2.2M9.5 12v2.2M1.8 6.5H4M1.8 9.5H4M12 6.5h2.2M12 9.5h2.2"></path>';
+      const ramIconPaths: Record<string, string> = {
+        heavy: chip,
+        medium: chip,
+        light: chip,
+        shared: '<rect x="2.2" y="3" width="11.6" height="10" rx="1.5"></rect><path d="M2.2 6.3h11.6"></path><path d="M4.4 4.7h.1M6.2 4.7h.1"></path>',
+        stopped: '<circle cx="8" cy="8" r="5.6"></circle><path d="M6.6 6v4"></path><path d="M9.4 6v4"></path>',
+      };
+      return `
+        <span class="group-icon group-icon-symbolic ram-${escapeHtml(tier)}" aria-hidden="true">
+          <svg class="group-icon-svg" viewBox="0 0 16 16" fill="none">
+            ${ramIconPaths[tier] ?? ''}
           </svg>
         </span>
       `;
@@ -1404,6 +1725,10 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
         return { mode: 'counts', prefix: statusGroup.description };
       }
 
+      if (group.countsPrefix !== undefined) {
+        return { mode: 'counts', prefix: group.countsPrefix };
+      }
+
       return { mode: 'static', prefix: '' };
     };
 
@@ -1496,6 +1821,11 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
         const statusClass = item.isDisabled ? 'disabled' : item.isActive ? 'active' : 'inactive';
         const statusText = item.isDisabled ? 'Disabled' : item.isActive ? 'Active' : 'Idle';
         const kindText = item.isBuiltin ? 'Built-in' : '';
+        const memoryBadge = item.memoryBytes && item.memoryBytes > 0
+          ? `<span class="badge ram-badge" title="${escapeHtml(
+            `Resident memory of ${item.processCount ?? 1} helper process${item.processCount === 1 ? '' : 'es'}`
+          )}">${escapeHtml(formatBytes(item.memoryBytes))}</span>`
+          : '';
         const searchText = [
           item.id,
           item.name,
@@ -1528,6 +1858,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
                   <span class="card-title">${escapeHtml(item.displayName)}</span>
                   ${kindText ? `<span class="badge kind-badge">${escapeHtml(kindText)}</span>` : ''}
                   <span class="badge status-badge ${statusClass}">${escapeHtml(statusText)}</span>
+                  ${memoryBadge}
                   <span class="badge opening-badge" hidden>Requested...</span>
                 </div>
                 <div class="identifier">${escapeHtml(item.id)}</div>
@@ -1619,7 +1950,7 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
                     data-group-desc-prefix="${escapeHtml(groupDescriptionState.prefix)}"
                     data-group-desc-static="${escapeHtml(group.description || '')}"
                   >${escapeHtml(group.description || '')}</div>
-                  ${group.id.startsWith('status:') ? '' : `<div class="group-meta" data-group-meta data-group-meta-static="${escapeHtml(groupStateSummary)}">${escapeHtml(groupStateSummary)}</div>`}
+                  ${group.id.startsWith('status:') || group.id.startsWith('ram:') ? '' : `<div class="group-meta" data-group-meta data-group-meta-static="${escapeHtml(groupStateSummary)}">${escapeHtml(groupStateSummary)}</div>`}
                 </div>
               </div>
             </summary>
@@ -1886,6 +2217,26 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
       background: color-mix(in srgb, var(--vscode-errorForeground, #c72e0f) 14%, var(--vscode-editor-background));
     }
 
+    .group-icon-symbolic.ram-heavy {
+      color: var(--vscode-errorForeground, #c72e0f);
+      background: color-mix(in srgb, var(--vscode-errorForeground, #c72e0f) 14%, var(--vscode-editor-background));
+    }
+
+    .group-icon-symbolic.ram-medium {
+      color: var(--vscode-editorWarning-foreground, #cca700);
+      background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 14%, var(--vscode-editor-background));
+    }
+
+    .group-icon-symbolic.ram-light {
+      color: var(--vscode-testing-iconPassed);
+      background: color-mix(in srgb, var(--vscode-testing-iconPassed) 14%, var(--vscode-editor-background));
+    }
+
+    .group-icon-symbolic.ram-stopped {
+      color: var(--vscode-descriptionForeground);
+      background: color-mix(in srgb, var(--vscode-descriptionForeground) 14%, var(--vscode-editor-background));
+    }
+
     .group-icon-svg {
       width: 16px;
       height: 16px;
@@ -2094,6 +2445,12 @@ class InstalledExtensionsWebviewProvider implements vscode.WebviewViewProvider, 
       background: color-mix(in srgb, var(--vscode-errorForeground, #c72e0f) 16%, transparent);
       color: var(--vscode-errorForeground, #c72e0f);
       border-color: color-mix(in srgb, var(--vscode-errorForeground, #c72e0f) 40%, transparent);
+    }
+
+    .ram-badge {
+      color: var(--vscode-descriptionForeground);
+      background: transparent;
+      font-variant-numeric: tabular-nums;
     }
 
     .identifier,
